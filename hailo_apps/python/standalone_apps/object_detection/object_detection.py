@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import sys
+import json
 import queue
 import threading
 from functools import partial
@@ -95,13 +96,26 @@ def parse_args():
         )
     )
 
+    parser.add_argument(
+        "--json-output",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to write a JSON file containing detection metadata for each frame. "
+            "The file will include bounding box coordinates, class labels, confidence scores, "
+            "and track IDs (when tracking is enabled)."
+        ),
+    )
+
     args = parser.parse_args()
     return args
 
 
-def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,  
+def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
           save_output=False, camera_resolution="sd", output_resolution=None,
-          enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False) -> None:
+          enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False,
+          json_output=None) -> None:
     """
     Initialize queues, HailoAsyncInference instance, and run the inference.
     """
@@ -120,12 +134,16 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
         tracker_config = config_data.get("visualization_params", {}).get("tracker", {})
         tracker = BYTETracker(SimpleNamespace(**tracker_config))
 
+    # Metadata collection for JSON output
+    metadata_collector = [] if json_output else None
+
     input_queue = queue.Queue()
     output_queue = queue.Queue()
 
     post_process_callback_fn = partial(
         inference_result_handler, labels=labels,
-        config_data=config_data, tracker=tracker, draw_trail=draw_trail
+        config_data=config_data, tracker=tracker, draw_trail=draw_trail,
+        metadata_collector=metadata_collector
     )
 
     hailo_inference = HailoInfer(net, batch_size)
@@ -157,6 +175,22 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
 
     if show_fps:
         logger.info(fps_tracker.frame_rate_summary())
+
+    # Write detection metadata to JSON if requested
+    if json_output and metadata_collector:
+        json_data = {
+            "input": input_src,
+            "total_frames": len(metadata_collector),
+            "tracking_enabled": enable_tracking,
+            "frames": [
+                {"frame_id": i, **frame}
+                for i, frame in enumerate(metadata_collector)
+            ],
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(json_output)), exist_ok=True)
+        with open(json_output, "w") as f:
+            json.dump(json_data, f, indent=2)
+        logger.info(f"Detection metadata saved to {json_output}")
 
     logger.success("Inference was successful!")
     if save_output or input_src.lower() not in ("usb", "rpi"):
@@ -253,7 +287,8 @@ def main() -> None:
         args.track,
         args.show_fps,
         args.frame_rate,
-        args.draw_trail
+        args.draw_trail,
+        args.json_output,
     )
 
 
