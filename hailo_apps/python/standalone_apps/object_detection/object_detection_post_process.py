@@ -21,7 +21,7 @@ trail_length = 30
 # Only draw trail for certain classes (e.g., person=0, phone=67 in COCO)
 TRACKLET_CLASSES = [0, 67]  # PERSON, SMARTPHONE
 
-def inference_result_handler(original_frame, infer_results, labels, config_data, tracker=None, draw_trail=False):
+def inference_result_handler(original_frame, infer_results, labels, config_data, tracker=None, draw_trail=False, metadata_collector=None):
     """
     Processes inference results and draw detections (with optional tracking).
 
@@ -31,12 +31,23 @@ def inference_result_handler(original_frame, infer_results, labels, config_data,
         labels (list): List of class labels.
         enable_tracking (bool): Whether tracking is enabled.
         tracker (BYTETracker, optional): ByteTrack tracker instance.
+        metadata_collector (list, optional): If provided, per-frame detection metadata dicts are appended to this list.
 
     Returns:
         np.ndarray: Frame with detections or tracks drawn.
     """
-    detections = extract_detections(original_frame, infer_results, config_data)  # Should return dict with boxes, classes, scores
-    frame_with_detections = draw_detections(detections, original_frame, labels, tracker=tracker, draw_trail=draw_trail)
+    detections = extract_detections(original_frame, infer_results, config_data)
+    collect = metadata_collector is not None
+    frame_with_detections = draw_detections(
+        detections, original_frame, labels, tracker=tracker,
+        draw_trail=draw_trail, collect_metadata=collect
+    )
+
+    if collect:
+        # draw_detections returns (frame, metadata_list) when collect_metadata=True
+        frame_with_detections, object_metadata = frame_with_detections
+        metadata_collector.append({"objects": object_metadata})
+
     return frame_with_detections
 
 
@@ -158,7 +169,7 @@ def extract_detections(image: np.ndarray, detections: list, config_data) -> dict
     }
 
 
-def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None, draw_trail=False) -> np.ndarray:
+def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None, draw_trail=False, collect_metadata=False):
     """
     Draw detections or tracking results on the image.
 
@@ -166,31 +177,35 @@ def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None,
         detections (dict): Raw detection outputs.
         img_out (np.ndarray): Image to draw on.
         labels (list): List of class labels.
-        enable_tracking (bool): Whether to use tracker output (ByteTrack).
         tracker (BYTETracker, optional): ByteTrack tracker instance.
+        draw_trail (bool): Whether to draw motion trails.
+        collect_metadata (bool): If True, also return a list of per-object metadata dicts.
 
     Returns:
-        np.ndarray: Annotated image.
+        np.ndarray: Annotated image (when collect_metadata=False).
+        tuple[np.ndarray, list]: (Annotated image, object metadata list) when collect_metadata=True.
     """
 
     # Extract detection data from the dictionary
-    boxes = detections["detection_boxes"]  # List of [xmin,ymin,xmaxm, ymax] boxes
+    boxes = detections["detection_boxes"]  # List of [ymin,xmin,ymax,xmax] boxes
     scores = detections["detection_scores"]  # List of detection confidences
     num_detections = detections["num_detections"]  # Total number of valid detections
     classes = detections["detection_classes"]  # List of class indices per detection
 
+    metadata = [] if collect_metadata else None
+
     if tracker:
         dets_for_tracker = []
 
-        # Convert detection format to [xmin,ymin,xmaxm ymax,score] for tracker
+        # Convert detection format to [ymin,xmin,ymax,xmax,score] for tracker
         for idx in range(num_detections):
-            box = boxes[idx]  # [x, y, w, h]
+            box = boxes[idx]
             score = scores[idx]
             dets_for_tracker.append([*box, score])
 
         # Skip tracking if no detections passed
         if not dets_for_tracker:
-            return img_out
+            return (img_out, []) if collect_metadata else img_out
 
         # Run BYTETracker and get active tracks
         online_targets = tracker.update(np.array(dets_for_tracker))
@@ -208,7 +223,17 @@ def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None,
             else:
                 draw_detection(img_out, [xmin, ymin, xmax, ymax], [labels[classes[best_idx]], f"ID {track_id}"],
                                track.score * 100.0, color, track=True)
-                               
+
+            if collect_metadata:
+                class_id = classes[best_idx] if best_idx is not None else None
+                metadata.append({
+                    "track_id": track_id,
+                    "bbox": {"xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax},
+                    "confidence": round(float(track.score), 4),
+                    "class_id": class_id,
+                    "label": labels[class_id] if class_id is not None else None,
+                })
+
             if not classes[best_idx] in TRACKLET_CLASSES:
                 continue
 
@@ -216,7 +241,7 @@ def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None,
             center_x = int((x1 + x2) / 2)
             center_y = int((y1 + y2) / 2)
             centroid = (center_x, center_y)
-            
+
             # Initialize or update the tracklet history
             if track_id not in tracklet_history:
                 tracklet_history[track_id] = deque(maxlen=trail_length)
@@ -229,10 +254,8 @@ def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None,
                     point_b = tracklet_history[track_id][i]
 
                     # Draw a line between the points and draw the points as circles
-                    cv2.line(img_out, point_a, point_b, color, 3) #(255, 0, 0), 2)
-                    cv2.circle(img_out, point_b, radius=20, thickness=1, color=color) #, thickness=-1) # -1 for filled circle
-
-
+                    cv2.line(img_out, point_a, point_b, color, 3)
+                    cv2.circle(img_out, point_b, radius=20, thickness=1, color=color)
 
     else:
         # No tracking — draw raw model detections
@@ -240,6 +263,17 @@ def draw_detections(detections: dict, img_out: np.ndarray, labels, tracker=None,
             color = tuple(id_to_color(classes[idx]).tolist())  # Color based on class
             draw_detection(img_out, boxes[idx], [labels[classes[idx]]], scores[idx] * 100.0, color)
 
+            if collect_metadata:
+                ymin, xmin, ymax, xmax = boxes[idx]
+                metadata.append({
+                    "bbox": {"xmin": int(xmin), "ymin": int(ymin), "xmax": int(xmax), "ymax": int(ymax)},
+                    "confidence": round(float(scores[idx]), 4),
+                    "class_id": int(classes[idx]),
+                    "label": labels[classes[idx]],
+                })
+
+    if collect_metadata:
+        return img_out, metadata
     return img_out
 
 
