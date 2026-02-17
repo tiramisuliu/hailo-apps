@@ -108,6 +108,16 @@ def parse_args():
         ),
     )
 
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help=(
+            "Run without opening any display windows. "
+            "Useful when running over SSH or on systems without a display. "
+            "Output can still be saved using --save-output and/or --json-output."
+        ),
+    )
+
     args = parser.parse_args()
     return args
 
@@ -115,7 +125,7 @@ def parse_args():
 def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
           save_output=False, camera_resolution="sd", output_resolution=None,
           enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False,
-          json_output=None) -> None:
+          json_output=None, headless=False) -> None:
     """
     Initialize queues, HailoAsyncInference instance, and run the inference.
     """
@@ -153,9 +163,10 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
         target=preprocess, args=(images, cap, frame_rate, batch_size, input_queue, width, height)
     )
     postprocess_thread = threading.Thread(
-        target=visualize, 
+        target=visualize,
         args=(output_queue, cap, save_output, output_dir,
-               post_process_callback_fn, fps_tracker, output_resolution, frame_rate)
+               post_process_callback_fn, fps_tracker, output_resolution, frame_rate),
+        kwargs={"headless": headless}
     )
     infer_thread = threading.Thread(
         target=infer, args=(hailo_inference, input_queue, output_queue)
@@ -289,6 +300,7 @@ def main() -> None:
         args.frame_rate,
         args.draw_trail,
         args.json_output,
+        args.headless,
     )
 
 
