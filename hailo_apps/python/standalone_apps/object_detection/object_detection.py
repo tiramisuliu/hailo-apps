@@ -118,6 +118,16 @@ def parse_args():
         ),
     )
 
+    parser.add_argument(
+        "--retain-original-file-name",
+        action="store_true",
+        help=(
+            "Name output files based on the original input file name. "
+            "For videos, output becomes output_<original_name>.avi instead of output.avi. "
+            "For images, output becomes output_<original_name>.png instead of output_<id>.png."
+        ),
+    )
+
     args = parser.parse_args()
     return args
 
@@ -125,7 +135,7 @@ def parse_args():
 def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
           save_output=False, camera_resolution="sd", output_resolution=None,
           enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False,
-          json_output=None, headless=False) -> None:
+          json_output=None, headless=False, retain_original_file_name=False) -> None:
     """
     Initialize queues, HailoAsyncInference instance, and run the inference.
     """
@@ -162,11 +172,16 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
     preprocess_thread = threading.Thread(
         target=preprocess, args=(images, cap, frame_rate, batch_size, input_queue, width, height)
     )
+    # Derive the original base file name (without extension) for output naming
+    output_base_name = None
+    if retain_original_file_name:
+        output_base_name = os.path.splitext(os.path.basename(input_src))[0]
+
     postprocess_thread = threading.Thread(
         target=visualize,
         args=(output_queue, cap, save_output, output_dir,
                post_process_callback_fn, fps_tracker, output_resolution, frame_rate),
-        kwargs={"headless": headless}
+        kwargs={"headless": headless, "output_base_name": output_base_name}
     )
     infer_thread = threading.Thread(
         target=infer, args=(hailo_inference, input_queue, output_queue)
@@ -301,6 +316,7 @@ def main() -> None:
         args.draw_trail,
         args.json_output,
         args.headless,
+        args.retain_original_file_name,
     )
 
 
