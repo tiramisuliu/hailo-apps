@@ -98,12 +98,16 @@ def parse_args():
 
     parser.add_argument(
         "--json-output",
-        type=str,
+        nargs="?",
+        const=True,
         default=None,
         metavar="PATH",
         help=(
-            "Path to write a JSON file containing detection metadata for each frame. "
-            "The file will include bounding box coordinates, class labels, confidence scores, "
+            "Write detection metadata to a JSON file. "
+            "If PATH is given, the file is written there. "
+            "If the flag is used without a value, the file is named "
+            "output_<input_base_name>.json and placed in the output directory. "
+            "The file includes bounding box coordinates, class labels, confidence scores, "
             "and track IDs (when tracking is enabled)."
         ),
     )
@@ -141,6 +145,11 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
     """
     labels = get_labels(labels)
     config_data = load_json_file("config.json")
+
+    # Resolve --json-output auto-name: flag present but no path given
+    if json_output is True:
+        base = os.path.splitext(os.path.basename(input_src))[0]
+        json_output = os.path.join(output_dir, f"output_{base}.json")
 
     # Initialize input source from string: "camera", video file, or image folder.
     cap, images = init_input_source(input_src, batch_size, camera_resolution)
