@@ -98,6 +98,7 @@ def parse_args():
 
     parser.add_argument(
         "--json-output",
+        "-j",
         nargs="?",
         const=True,
         default=None,
@@ -114,6 +115,7 @@ def parse_args():
 
     parser.add_argument(
         "--headless",
+        "-H",
         action="store_true",
         help=(
             "Run without opening any display windows. "
@@ -124,6 +126,7 @@ def parse_args():
 
     parser.add_argument(
         "--retain-original-file-name",
+        "-r",
         action="store_true",
         help=(
             "Name output files based on the original input file name. "
