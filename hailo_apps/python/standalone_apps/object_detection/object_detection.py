@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import sys
+import json
 import queue
 import threading
 from functools import partial
@@ -95,18 +96,63 @@ def parse_args():
         )
     )
 
+    parser.add_argument(
+        "--json-output",
+        "-j",
+        nargs="?",
+        const=True,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write detection metadata to a JSON file. "
+            "If PATH is given, the file is written there. "
+            "If the flag is used without a value, the file is named "
+            "output_<input_base_name>.json and placed in the output directory. "
+            "The file includes bounding box coordinates, class labels, confidence scores, "
+            "and track IDs (when tracking is enabled)."
+        ),
+    )
+
+    parser.add_argument(
+        "--headless",
+        "-H",
+        action="store_true",
+        help=(
+            "Run without opening any display windows. "
+            "Useful when running over SSH or on systems without a display. "
+            "Output can still be saved using --save-output and/or --json-output."
+        ),
+    )
+
+    parser.add_argument(
+        "--retain-original-file-name",
+        "-r",
+        action="store_true",
+        help=(
+            "Name output files based on the original input file name. "
+            "For videos, output becomes output_<original_name>.avi instead of output.avi. "
+            "For images, output becomes output_<original_name>.png instead of output_<id>.png."
+        ),
+    )
+
     args = parser.parse_args()
     return args
 
 
-def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,  
+def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
           save_output=False, camera_resolution="sd", output_resolution=None,
-          enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False) -> None:
+          enable_tracking=False, show_fps=False, frame_rate=None, draw_trail=False,
+          json_output=None, headless=False, retain_original_file_name=False) -> None:
     """
     Initialize queues, HailoAsyncInference instance, and run the inference.
     """
     labels = get_labels(labels)
     config_data = load_json_file("config.json")
+
+    # Resolve --json-output auto-name: flag present but no path given
+    if json_output is True:
+        base = os.path.splitext(os.path.basename(input_src))[0]
+        json_output = os.path.join(output_dir, f"output_{base}.json")
 
     # Initialize input source from string: "camera", video file, or image folder.
     cap, images = init_input_source(input_src, batch_size, camera_resolution)
@@ -120,12 +166,16 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
         tracker_config = config_data.get("visualization_params", {}).get("tracker", {})
         tracker = BYTETracker(SimpleNamespace(**tracker_config))
 
+    # Metadata collection for JSON output
+    metadata_collector = [] if json_output else None
+
     input_queue = queue.Queue()
     output_queue = queue.Queue()
 
     post_process_callback_fn = partial(
         inference_result_handler, labels=labels,
-        config_data=config_data, tracker=tracker, draw_trail=draw_trail
+        config_data=config_data, tracker=tracker, draw_trail=draw_trail,
+        metadata_collector=metadata_collector
     )
 
     hailo_inference = HailoInfer(net, batch_size)
@@ -134,10 +184,16 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
     preprocess_thread = threading.Thread(
         target=preprocess, args=(images, cap, frame_rate, batch_size, input_queue, width, height)
     )
+    # Derive the original base file name (without extension) for output naming
+    output_base_name = None
+    if retain_original_file_name:
+        output_base_name = os.path.splitext(os.path.basename(input_src))[0]
+
     postprocess_thread = threading.Thread(
-        target=visualize, 
+        target=visualize,
         args=(output_queue, cap, save_output, output_dir,
-               post_process_callback_fn, fps_tracker, output_resolution, frame_rate)
+               post_process_callback_fn, fps_tracker, output_resolution, frame_rate),
+        kwargs={"headless": headless, "output_base_name": output_base_name}
     )
     infer_thread = threading.Thread(
         target=infer, args=(hailo_inference, input_queue, output_queue)
@@ -157,6 +213,22 @@ def run_inference_pipeline(net, input_src, batch_size, labels, output_dir,
 
     if show_fps:
         logger.info(fps_tracker.frame_rate_summary())
+
+    # Write detection metadata to JSON if requested
+    if json_output and metadata_collector:
+        json_data = {
+            "input": input_src,
+            "total_frames": len(metadata_collector),
+            "tracking_enabled": enable_tracking,
+            "frames": [
+                {"frame_id": i, **frame}
+                for i, frame in enumerate(metadata_collector)
+            ],
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(json_output)), exist_ok=True)
+        with open(json_output, "w") as f:
+            json.dump(json_data, f, indent=2)
+        logger.info(f"Detection metadata saved to {json_output}")
 
     logger.success("Inference was successful!")
     if save_output or input_src.lower() not in ("usb", "rpi"):
@@ -253,7 +325,10 @@ def main() -> None:
         args.track,
         args.show_fps,
         args.frame_rate,
-        args.draw_trail
+        args.draw_trail,
+        args.json_output,
+        args.headless,
+        args.retain_original_file_name,
     )
 
 

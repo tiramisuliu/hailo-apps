@@ -688,7 +688,9 @@ def visualize(
     fps_tracker: Optional["FrameRateTracker"] = None,
     output_resolution: Optional[Tuple[int, int]] = None,
     framerate: Optional[float] = None,
-    side_by_side: bool = False
+    side_by_side: bool = False,
+    headless: bool = False,
+    output_base_name: Optional[str] = None
 ) -> None:
     """
     Visualize inference results: draw detections, show them on screen,
@@ -704,6 +706,8 @@ def visualize(
         output_resolution: One of ['sd','hd','fhd'] or a custom resolution for final display/save size.
         framerate: Override output video FPS (optional).
         side_by_side: If True, the callback returns a wide comparison frame.
+        output_base_name: If set, use this as the base name for output files
+            instead of generic names.
     """
     image_id = 0
     out = None
@@ -712,8 +716,9 @@ def visualize(
 
     # Window + writer init (only for camera/video, not images)
     if cap is not None:
-        cv2.namedWindow("Output", cv2.WND_PROP_FULLSCREEN)
-        cv2.setWindowProperty("Output", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        if not headless:
+            cv2.namedWindow("Output", cv2.WND_PROP_FULLSCREEN)
+            cv2.setWindowProperty("Output", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
         base_width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
         base_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
@@ -731,7 +736,8 @@ def visualize(
             final_fps = framerate or (cam_fps if cam_fps and cam_fps > 1 else 30.0)
 
             os.makedirs(output_dir, exist_ok=True)
-            out_path = os.path.join(output_dir, "output.avi")
+            video_name = f"output_{output_base_name}.avi" if output_base_name else "output.avi"
+            out_path = os.path.join(output_dir, video_name)
             out = cv2.VideoWriter(
                 out_path,
                 cv2.VideoWriter_fourcc(*"XVID"),
@@ -764,12 +770,17 @@ def visualize(
         frame_to_show = resize_frame_for_output(bgr_frame, output_resolution)
 
         if cap is not None:
-            cv2.imshow("Output", frame_to_show)
+            if not headless:
+                cv2.imshow("Output", frame_to_show)
             if save_stream_output and out is not None and frame_width and frame_height:
                 frame_to_save = cv2.resize(frame_to_show, (frame_width, frame_height))
                 out.write(frame_to_save)
         else:
-            cv2.imwrite(os.path.join(output_dir, f"output_{image_id}.png"), frame_to_show)
+            if output_base_name:
+                img_name = f"output_{output_base_name}.png"
+            else:
+                img_name = f"output_{image_id}.png"
+            cv2.imwrite(os.path.join(output_dir, img_name), frame_to_show)
 
         image_id += 1
         output_queue.task_done()
@@ -779,7 +790,8 @@ def visualize(
                 out.release()
             if cap is not None:
                 cap.release()
-            cv2.destroyAllWindows()
+            if not headless:
+                cv2.destroyAllWindows()
             break
 
     if cap is not None and save_stream_output and out is not None:
